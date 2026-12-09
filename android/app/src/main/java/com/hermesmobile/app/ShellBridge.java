@@ -40,6 +40,31 @@ public class ShellBridge {
         return clean.isEmpty() ? null : clean;
     }
 
+    /**
+     * 由原生观察到的远端 origin 直接落盘（不经过 JS）。
+     *
+     * 这是启动直达 webapp 的真正来源：只要 WebView 成功打开过某个远端页面，
+     * 下次启动 {@link MainActivity#openSavedServer()} 就能直接导航过去，
+     * 不依赖本地引导页的 JS 有没有调过 saveServer——JS 通道可能因为注入时机、
+     * 页面还没执行到而错过，原生观察不会。
+     */
+    static void remember(Context ctx, String origin) {
+        if (origin == null) {
+            return;
+        }
+        String clean = origin.trim();
+        while (clean.endsWith("/")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            return;
+        }
+        if (clean.equals(savedServer(ctx))) {
+            return;
+        }
+        prefs(ctx).edit().putString(KEY_SERVER_URL, clean).apply();
+    }
+
     /** 本地引导页保存地址（与 localStorage 双写）。只接受 http/https。 */
     @JavascriptInterface
     public void saveServer(String url) {

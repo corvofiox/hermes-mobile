@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { clearBaseUrl, getBaseUrl, setBaseUrl } from "./lib/server";
 import { probeCandidates } from "./lib/probe";
 
+/** 构建标记：CI 注入 VITE_BUILD_ID（github.sha），本地构建为 dev。显示在引导页页脚。 */
+const BUILD_ID = (import.meta.env.VITE_BUILD_ID || "dev").slice(0, 7);
+
 /**
  * Webapp 壳化的本地引导页。
  *
@@ -98,7 +101,14 @@ export default function App() {
     setServerUrl(saved);
     // 直接进，不先探测：地址是上次探测成功后才落盘的，再探测只会把这一屏多留几秒。
     // 万一服务真的不可达，ShellWebViewClient 会把我们带回设置页并带上 unreachable=1。
+    // 8 秒看门狗：导航既没成功也没报错时（服务端半死、DNS 卡住）不能一直停在空白页。
+    const watchdog = window.setTimeout(() => {
+      if (!alive.current) return;
+      setPhase("form");
+      setError(`无法进入 ${saved}，请检查地址或服务状态`);
+    }, 8000);
     enter(saved);
+    return () => window.clearTimeout(watchdog);
   }, [phase, enter]);
 
   const onSubmit = (e: FormEvent) => {
@@ -114,29 +124,11 @@ export default function App() {
     setOkMsg("");
   };
 
-  // 过渡页：有已存地址的冷启动走这里，不闪地址表单，直接等探测结果跳转
+  // 过渡态：一个字都不画（只有背景色）。
+  // 这一屏只在「原生没能直接导航」时出现（旧版升级首启 / 原生副本为空），
+  // 既然不能彻底避免，就让它尽量不可见——不出现标题、不出现地址，避免被当成登录页。
   if (phase === "connecting") {
-    return (
-      <div className="boot-screen">
-        <div className="boot-card">
-          <div className="boot-logo">◈</div>
-          <h1>Hermes Mobile</h1>
-          <p className="boot-sub">正在连接 {serverUrl} …</p>
-          {error && <div className="boot-error">{error}</div>}
-          <button
-            type="button"
-            className="boot-link"
-            onClick={() => {
-              setError("");
-              setOkMsg("");
-              setPhase("form");
-            }}
-          >
-            改用其他地址
-          </button>
-        </div>
-      </div>
-    );
+    return <div className="boot-screen" aria-busy="true" />;
   }
 
   return (
@@ -185,6 +177,8 @@ export default function App() {
           支持 http / https · 内网或公网 · 未填端口自动使用 9119
           <br />
           界面由服务端提供，与后端版本自动保持一致
+          <br />
+          <span className="boot-build">构建 {BUILD_ID}</span>
         </p>
       </form>
     </div>

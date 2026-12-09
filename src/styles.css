@@ -169,6 +169,13 @@ body {
   color: var(--text-dim);
 }
 
+/* 构建标记：用来确认手机上装的到底是哪一版 */
+.boot-build {
+  font-size: 11px;
+  opacity: 0.6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 .boot-link {
   align-self: center;
   margin-top: -4px;

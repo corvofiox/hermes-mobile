@@ -264,6 +264,10 @@ public class MainActivity extends BridgeActivity {
             String origin = originOf(url);
             if (origin != null) {
                 trustedOrigin = origin;
+                // 原生自己记住这个服务器：下次启动 openSavedServer() 直接导航过去。
+                // 不依赖本地页 JS 调 saveServer——那条路可能因为注入时机错过，
+                // 而这里拿到的是 WebView 真实加载成功的 URL，一定可靠。
+                ShellBridge.remember(this, origin);
             }
         }
         if (view != null) {

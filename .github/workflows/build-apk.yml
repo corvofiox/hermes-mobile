@@ -28,6 +28,8 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Build web frontend
+        env:
+          VITE_BUILD_ID: ${{ github.sha }}
         run: npm run build
 
       - name: Capacitor sync
