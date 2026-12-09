@@ -1,19 +1,17 @@
 /**
- * 服务器地址管理：用户可自由填写（http/https、内网/公网、IP/域名、端口/路径前缀）
+ * 服务器地址管理：用户可自由填写（http/https、内网/公网、IP/域名、端口/路径前缀）。
+ *
+ * 壳化后本地页面只做两件事——记住地址、算出候选地址去探测。
+ * 旧版的 restUrl/wsUrl/isNative 是自研 REST+WS 客户端用的，随业务代码一并删除，
+ * 不再保留（业务请求全部由远端 Webapp SPA 自己发）。
  */
-import { Capacitor } from "@capacitor/core";
 
 const BASE_URL_KEY = "hermes.server.url";
-
-/** 是否为原生环境（Capacitor）——原生用 CapacitorHttp 绕 CORS，Web 用浏览器 fetch */
-export function isNative(): boolean {
-  return Capacitor.isNativePlatform();
-}
 
 export function getBaseUrl(): string {
   const stored = localStorage.getItem(BASE_URL_KEY);
   if (stored) return stored.replace(/\/+$/, "");
-  // 无默认地址：首次使用由用户在登录页填写（公共构建不含内网地址）
+  // 无默认地址：首次使用由用户在引导页填写（公共构建不含内网地址）
   return "";
 }
 
@@ -22,21 +20,23 @@ export function setBaseUrl(url: string): void {
   if (clean) localStorage.setItem(BASE_URL_KEY, clean);
 }
 
-/** 清除已保存的服务器地址（全部候选探测失败时回退用，避免失败地址持久化） */
+/** 清除已保存的服务器地址（仅在用户显式要求时调用，探测失败不调用——见 App.tsx 说明） */
 export function clearBaseUrl(): void {
   localStorage.removeItem(BASE_URL_KEY);
 }
 
 /**
  * 生成候选服务器地址（协议+端口自动探测）：
- * - 无端口 → 默认补 :9119 探测
+ * - 无端口 → 默认补 :9119 探测（Hermes 默认端口）
  * - 带端口 → 使用用户指定端口
- * - 已带协议 → 单元素 [原样]（无端口同样补 9119）
- * - 无协议 → 先 https 后 http（Hermes 9119 优先 https，失败回退 http）
- * 支持路径前缀（如 host:9119/hermes）
+ * - 已带协议且写了端口 → 单候选（原样）
+ * - 已带协议但没写端口 → :9119 与裸端口（https→443 / http→80）两个候选，
+ *   前者保留自动补全，后者兼容挂在标准端口上的反向代理
+ * - 无协议 → https 与 http 各补 :9119，共两个候选
+ * 所有候选由 probe 并行探测，谁先通算谁。支持路径前缀（如 host:9119/hermes）与裸 IPv6。
  */
 export function baseCandidates(input: string): string[] {
-  let v = input.trim().replace(/\/+$/, "");
+  const v = input.trim().replace(/\/+$/, "");
   if (!v) return [];
   const hasProto = /^https?:\/\//i.test(v);
   const host = hasProto ? v.replace(/^https?:\/\//i, "") : v;
@@ -50,39 +50,12 @@ export function baseCandidates(input: string): string[] {
   const hostPart = isBareIpv6 ? `[${hostOnly}]` : hostOnly;
   // 裸 IPv6 的末段也可能是纯数字（::1 / fe80::1 等），不能再用 /:\d+$/ 判 host:port——
   // 否则会把刚加的括号又丢掉，拼出 https://::1 非法 URL。host:port 判定仅对非裸 IPv6 生效。
-  const withPort = !isBareIpv6 && /:\d+$/.test(hostOnly) ? host : `${hostPart}:9119${rest}`;
+  const explicitPort = !isBareIpv6 && /:\d+$/.test(hostOnly);
+  const withPort = explicitPort ? host : `${hostPart}:9119${rest}`;
   if (hasProto) {
     const proto = /^https/i.test(v) ? "https" : "http";
-    return [`${proto}://${withPort}`];
+    if (explicitPort) return [`${proto}://${withPort}`];
+    return [`${proto}://${withPort}`, `${proto}://${hostPart}${rest}`];
   }
   return [`https://${withPort}`, `http://${withPort}`];
-}
-
-/** 由 base URL 构造 REST 绝对地址（原生模式；Web 模式请求走相对路径不经过这里） */
-export function restUrl(path: string): string {
-  // Web 部署在子路径下时（location.pathname 非 "/"），同步拼上路径前缀，与 wsUrl 保持一致
-  if (!isNative() && typeof location !== "undefined" && location.pathname && location.pathname !== "/") {
-    return `${location.origin}${location.pathname.replace(/\/+$/, "")}${path}`;
-  }
-  return `${getBaseUrl()}${path}`;
-}
-
-/** 由 base URL 构造 WS 地址（http→ws, https→wss）。
- *  Web 模式走当前页面 origin：浏览器/vite 同源架构下 /api/ws 由 proxy（dev）或同源站点
- *  （生产 server.url）转发到后端，不依赖 localStorage baseUrl——Web 登录探测经相对路径
- *  "假成功"可能把 baseUrl 存成 https://IP:9119（9119 无 TLS），直接派生会拼出 wss:// 连不上。
- *  原生模式（CapacitorHttp 真实探测过的 baseUrl）保持原逻辑。 */
-export function wsUrl(path: string): string {
-  if (!isNative()) {
-    const proto = typeof location !== "undefined" && location.protocol === "https:" ? "wss" : "ws";
-    // 子路径部署（pathname 非 "/"）时拼到 ws 路径前；根路径部署行为不变
-    const prefix =
-      typeof location !== "undefined" && location.pathname && location.pathname !== "/"
-        ? location.pathname.replace(/\/+$/, "")
-        : "";
-    return `${proto}://${location.host}${prefix}${path}`;
-  }
-  const base = getBaseUrl();
-  const proto = base.startsWith("https") ? "wss" : "ws";
-  return `${proto}://${base.replace(/^https?:\/\//i, "")}${path}`;
 }
