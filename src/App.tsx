@@ -21,8 +21,20 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [okMsg, setOkMsg] = useState("");
+  /**
+   * 冷启动有已存地址时，直接进「正在连接」过渡页而不是渲染地址表单。
+   * 否则用户每次启动都会先看到本地引导页、再被远端 SPA 的登录页顶掉，
+   * 看起来像「弹了两个登录页」。表单只在首次安装、显式 ?setup=1、
+   * 或探测失败时出现。
+   */
+  const [phase, setPhase] = useState<"connecting" | "form">(() => {
+    const forcedSetup = window.location.search.includes("setup=1");
+    return getBaseUrl() && !forcedSetup ? "connecting" : "form";
+  });
   /** 冷启动自动探测只跑一次（StrictMode 双执行保护） */
   const autoRan = useRef(false);
+  /** 跳转只做一次：自动进入与手动点「进入」不会各跳一遍 */
+  const entering = useRef(false);
   /** 组件卸载后不再 setState（探测最长 6s，期间用户可能已离开） */
   const alive = useRef(true);
 
@@ -35,25 +47,28 @@ export default function App() {
 
   /** 进入远端 SPA：先落盘地址，再整页跳转（WebView 内导航，allowNavigation 已放行） */
   const enter = useCallback((base: string) => {
+    if (entering.current) return;
+    entering.current = true;
     setBaseUrl(base);
     // 用 replace 而不是 assign：不在历史里留下引导页，返回键直接进 SPA 自己的历史栈
     window.location.replace(`${base}/`);
   }, []);
 
   const run = useCallback(
-    async (input: string, thenEnter: boolean) => {
+    async (input: string, thenEnter: boolean): Promise<boolean> => {
       setBusy(true);
       setError("");
       setOkMsg("");
       try {
         const res = await probeCandidates(input);
-        if (!alive.current) return;
+        if (!alive.current) return false;
         if (!res.ok) {
           setError(`无法连接服务器：${res.detail}`);
-          return;
+          return false;
         }
         setOkMsg(`已连接 ${res.base}`);
         if (thenEnter) enter(res.base);
+        return true;
       } finally {
         if (alive.current) setBusy(false);
       }
@@ -65,13 +80,18 @@ export default function App() {
   useEffect(() => {
     if (autoRan.current) return;
     autoRan.current = true;
-    const forcedSetup = window.location.search.includes("setup=1");
+    if (phase !== "connecting") return;
     const saved = getBaseUrl();
-    if (saved && !forcedSetup) {
-      setServerUrl(saved);
-      void run(saved, true);
+    if (!saved) {
+      setPhase("form");
+      return;
     }
-  }, [run]);
+    setServerUrl(saved);
+    void run(saved, true).then((ok) => {
+      // 探测失败：从过渡页退回表单，让用户改地址（地址本身不清除）
+      if (!ok && alive.current) setPhase("form");
+    });
+  }, [phase, run]);
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -85,6 +105,31 @@ export default function App() {
     setError("");
     setOkMsg("");
   };
+
+  // 过渡页：有已存地址的冷启动走这里，不闪地址表单，直接等探测结果跳转
+  if (phase === "connecting") {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <div className="boot-logo">◈</div>
+          <h1>Hermes Mobile</h1>
+          <p className="boot-sub">正在连接 {serverUrl} …</p>
+          {error && <div className="boot-error">{error}</div>}
+          <button
+            type="button"
+            className="boot-link"
+            onClick={() => {
+              setError("");
+              setOkMsg("");
+              setPhase("form");
+            }}
+          >
+            改用其他地址
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="boot-screen">
