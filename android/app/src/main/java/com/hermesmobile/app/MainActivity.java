@@ -10,10 +10,14 @@ import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.widget.Toast;
 
+import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 import com.getcapacitor.WebViewListener;
 
 import androidx.activity.OnBackPressedCallback;
@@ -196,6 +200,37 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         installWebViewHooks();
         installBackHandler();
+        // 已配置过服务器 → 启动即进远端 webapp，本地引导页不出现在启动路径上
+        openSavedServer();
+    }
+
+    /** 本地引导页当前是否可见（HermesShell 的写接口只对本地页开放） */
+    boolean isLocalPageVisible() {
+        WebView webView = getBridge() == null ? null : getBridge().getWebView();
+        String url = webView == null ? null : webView.getUrl();
+        return url == null || url.startsWith(LOCAL_URL);
+    }
+
+    /**
+     * 启动直接导航到已保存的服务器。
+     *
+     * Capacitor 在 super.onCreate 里已经把本地 index 装进 WebView，这里在同一帧内用远端
+     * URL 顶掉它——本地页的 JS 包还没下载执行，所以用户第一眼看到的就是 webapp 的登录页
+     * 或主界面，不再有「Hermes Mobile / 正在连接 …」这一屏。
+     *
+     * 地址来自原生 SharedPreferences（ShellBridge），不依赖 localStorage，因此不需要
+     * 等本地页的 JS 起来。
+     */
+    private void openSavedServer() {
+        WebView webView = getBridge() == null ? null : getBridge().getWebView();
+        if (webView == null) {
+            return;
+        }
+        String saved = ShellBridge.savedServer(this);
+        if (saved == null) {
+            return;
+        }
+        webView.loadUrl(saved.endsWith("/") ? saved : saved + "/");
     }
 
     /**
@@ -251,6 +286,10 @@ public class MainActivity extends BridgeActivity {
         webView.addJavascriptInterface(new BlobDownloadBridge(ctx, webView, this), "HermesBlob");
         // 外部链接通道：WebView 未开多窗口，window.open 默认是静默 no-op，由垫片转到这里
         webView.addJavascriptInterface(new NavBridge(ctx, webView, this), "HermesNav");
+        // 服务器地址的原生副本：本地引导页保存地址时双写，供下次启动直接导航
+        webView.addJavascriptInterface(new ShellBridge(this), "HermesShell");
+        // 远端连不上时退回本地设置页（否则会停在浏览器错误页，连改地址的入口都没有）
+        webView.setWebViewClient(new ShellWebViewClient(getBridge()));
         getBridge().addWebViewListener(
             new WebViewListener() {
                 @Override
@@ -391,5 +430,33 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         Toast.makeText(this, "再按一次退出", Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * Capacitor 的 WebViewClient 加上一条壳的兜底：远端主文档加载失败（服务没起、地址过期、
+     * 换了网段）时退回本地设置页，并带 unreachable=1 让引导页把错误显示出来。
+     *
+     * 没有这条兜底时，启动直接导航到失效地址会停在浏览器的 ERR_CONNECTION_REFUSED 错误页上，
+     * 用户既进不了 webapp 也没有改地址的入口，只能清数据重装。
+     */
+    private class ShellWebViewClient extends BridgeWebViewClient {
+
+        ShellWebViewClient(Bridge bridge) {
+            super(bridge);
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            super.onReceivedError(view, request, error);
+            if (view == null || request == null || !request.isForMainFrame()) {
+                return;
+            }
+            String failed = request.getUrl() == null ? null : request.getUrl().toString();
+            // 本地页自己失败时不再回退，避免无限循环
+            if (failed == null || failed.startsWith(LOCAL_URL)) {
+                return;
+            }
+            view.loadUrl(LOCAL_URL + "?setup=1&unreachable=1");
+        }
     }
 }

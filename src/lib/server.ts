@@ -8,21 +8,54 @@
 
 const BASE_URL_KEY = "hermes.server.url";
 
+/**
+ * 原生侧（ShellBridge）暴露的接口：地址在 SharedPreferences 里再存一份，
+ * 供 MainActivity 启动时直接导航——不经过本地引导页。
+ */
+declare global {
+  interface Window {
+    HermesShell?: {
+      saveServer?: (url: string) => void;
+      clearServer?: () => void;
+      savedServer?: () => string;
+    };
+  }
+}
+
 export function getBaseUrl(): string {
   const stored = localStorage.getItem(BASE_URL_KEY);
   if (stored) return stored.replace(/\/+$/, "");
+  // localStorage 被清空时用原生副本兜底（原生侧启动导航用的也是它）
+  try {
+    const native = window.HermesShell?.savedServer?.();
+    if (native) return native.replace(/\/+$/, "");
+  } catch {
+    /* 浏览器里没有这个接口，忽略 */
+  }
   // 无默认地址：首次使用由用户在引导页填写（公共构建不含内网地址）
   return "";
 }
 
 export function setBaseUrl(url: string): void {
   const clean = url.trim().replace(/\/+$/, "");
-  if (clean) localStorage.setItem(BASE_URL_KEY, clean);
+  if (!clean) return;
+  localStorage.setItem(BASE_URL_KEY, clean);
+  // 双写原生副本：下次启动由 MainActivity 直接导航到 webapp
+  try {
+    window.HermesShell?.saveServer?.(clean);
+  } catch {
+    /* 浏览器里没有这个接口，忽略 */
+  }
 }
 
 /** 清除已保存的服务器地址（仅在用户显式要求时调用，探测失败不调用——见 App.tsx 说明） */
 export function clearBaseUrl(): void {
   localStorage.removeItem(BASE_URL_KEY);
+  try {
+    window.HermesShell?.clearServer?.();
+  } catch {
+    /* 浏览器里没有这个接口，忽略 */
+  }
 }
 
 /**

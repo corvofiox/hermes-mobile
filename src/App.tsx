@@ -19,17 +19,26 @@ import { probeCandidates } from "./lib/probe";
 export default function App() {
   const [serverUrl, setServerUrl] = useState<string>(() => getBaseUrl());
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  /**
+   * 启动直接进 webapp 是原生层的职责（MainActivity.openSavedServer 读 SharedPreferences
+   * 直接导航），本地页只在三种情况出现：首次安装、用户显式 ?setup=1、远端连不上
+   * （ShellWebViewClient 回退时带 unreachable=1）。
+   */
+  const [error, setError] = useState<string>(() =>
+    window.location.search.includes("unreachable=1")
+      ? `无法连接 ${getBaseUrl() || "上次保存的地址"}，请检查服务是否在运行，或改填地址`
+      : "",
+  );
   const [okMsg, setOkMsg] = useState("");
   /**
    * 冷启动有已存地址时，直接进「正在连接」过渡页而不是渲染地址表单。
-   * 否则用户每次启动都会先看到本地引导页、再被远端 SPA 的登录页顶掉，
-   * 看起来像「弹了两个登录页」。表单只在首次安装、显式 ?setup=1、
-   * 或探测失败时出现。
+   * 原生导航没生效（例如从没有原生副本的旧版升级上来）时走这条路，
+   * 至少不会再出现「地址表单被 webapp 顶掉」的双页观感。
    */
   const [phase, setPhase] = useState<"connecting" | "form">(() => {
-    const forcedSetup = window.location.search.includes("setup=1");
-    return getBaseUrl() && !forcedSetup ? "connecting" : "form";
+    const search = window.location.search;
+    if (search.includes("unreachable=1")) return "form";
+    return getBaseUrl() && !search.includes("setup=1") ? "connecting" : "form";
   });
   /** 冷启动自动探测只跑一次（StrictMode 双执行保护） */
   const autoRan = useRef(false);
@@ -76,7 +85,7 @@ export default function App() {
     [enter],
   );
 
-  // 冷启动：已有地址则自动探测并进入（?setup=1 是「我就是要改地址」的显式信号，跳过自动进入）
+  // 兜底路径：原生导航没生效（旧版升级上来时原生副本还是空的）才走这里，直接进、不探测
   useEffect(() => {
     if (autoRan.current) return;
     autoRan.current = true;
@@ -87,11 +96,10 @@ export default function App() {
       return;
     }
     setServerUrl(saved);
-    void run(saved, true).then((ok) => {
-      // 探测失败：从过渡页退回表单，让用户改地址（地址本身不清除）
-      if (!ok && alive.current) setPhase("form");
-    });
-  }, [phase, run]);
+    // 直接进，不先探测：地址是上次探测成功后才落盘的，再探测只会把这一屏多留几秒。
+    // 万一服务真的不可达，ShellWebViewClient 会把我们带回设置页并带上 unreachable=1。
+    enter(saved);
+  }, [phase, enter]);
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
