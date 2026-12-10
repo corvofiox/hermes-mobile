@@ -1,0 +1,72 @@
+name: Publish Release APK
+
+# 把某次 Build Android APK 的产物发布成 GitHub Release 资产。
+#
+# 为什么需要它：本仓库所在网络的 api.github.com 通，但 uploads.github.com
+# 在 TLS 握手阶段就被切断（curl / python / openssl 全试，NAS 侧同样），
+# 资产上传只能在 GitHub runner 上完成。
+#
+# 用法：Actions → Publish Release APK → Run workflow，填 tag / version / sha。
+#   tag     v2.0.0                       已存在则复用，不存在则新建
+#   version 2.0.0                        资产命名 hermes-mobile-<version>.apk
+#   sha     b18367daeb5ea690df5f4954a169e830a2338f87
+#                                         哪次构建的产物（必须是完整 40 位）
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag（例如 v2.0.0）"
+        required: true
+      version:
+        description: "版本号，用于资产命名（例如 2.0.0）"
+        required: true
+      sha:
+        description: "产物来源 commit（完整 40 位 SHA）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取该 commit 的 APK 产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA="${{ inputs.sha }}"
+          echo "产物来源 commit: $SHA"
+          RUN_ID="$(gh run list --workflow 'Build Android APK' --commit "$SHA" \
+            --status success --json databaseId --limit 1 --jq '.[0].databaseId' || true)"
+          if [ -z "${RUN_ID:-}" ]; then
+            echo "::error::commit $SHA 没有成功的 Build Android APK 运行"
+            exit 1
+          fi
+          echo "复用构建 run=$RUN_ID"
+          gh run download "$RUN_ID" --name hermes-mobile-debug --dir /tmp/apk
+          ls -l /tmp/apk
+          cp /tmp/apk/app-debug.apk "/tmp/hermes-mobile-${{ inputs.version }}.apk"
+          sha256sum "/tmp/hermes-mobile-${{ inputs.version }}.apk"
+
+      - name: 建 release 并上传资产
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          VER="${{ inputs.version }}"
+          SHA="${{ inputs.sha }}"
+          ASSET="/tmp/hermes-mobile-$VER.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG 已存在，复用"
+          else
+            gh release create "$TAG" --target "$SHA" --title "hermes-mobile $VER" --generate-notes
+          fi
+          gh release upload "$TAG" "$ASSET" --clobber
+          echo "--- 发布结果 ---"
+          gh release view "$TAG" --json tagName,targetCommitish,assets \
+            --jq '{tag:.tagName, target:.targetCommitish, assets:[.assets[]|{name,size,digest}]}'
